@@ -39,6 +39,13 @@ if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
 }
 if ($null -eq $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '' }
 
+# Rust writes the full path of every crate it builds into the exe, which would publish this PC's user name.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+  "--remap-path-prefix=$HOME=home", "--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$((Resolve-Path $tauri).Path)=launcher",
+  '-Clink-arg=/PDBALTPATH:%_PDB%'
+) -join [char]0x1f
+
 & (Join-Path $Engine 'build.ps1') -Test   # the engine ships only when its own tests pass
 if ($LASTEXITCODE) { throw "The C++ launcher's build or tests failed" }
 $exe = Join-Path $Engine 'build\Release\MultiplayerEverythingLauncher.exe'
@@ -54,6 +61,15 @@ try {
   npx tauri build --config src-tauri/tauri.release.json
   if ($LASTEXITCODE) { throw 'tauri build failed' }
 } finally { Pop-Location }
+
+foreach ($file in $exe, (Join-Path $tauri 'src-tauri\target\release\MultiplayerEverything.exe')) {
+  $bytes = [IO.File]::ReadAllBytes($file)
+  foreach ($text in [Text.Encoding]::GetEncoding(28591).GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1)) {
+    foreach ($path in $HOME, $HOME.Replace('\', '/')) {
+      if ($text.IndexOf($path, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$file contains this PC's user folder" }
+    }
+  }
+}
 
 $nsis = Join-Path $tauri 'src-tauri\target\release\bundle\nsis'
 $setup = Get-ChildItem $nsis -Filter "*_${version}_x64-setup.exe" | Select-Object -First 1
